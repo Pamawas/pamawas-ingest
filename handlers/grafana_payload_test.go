@@ -244,3 +244,90 @@ func toTags(in map[string]interface{}) map[string]string {
 	}
 	return out
 }
+
+// TestParseGrafanaPayloadCarriesAlertContext covers the fields Grafana puts
+// outside the alert name: summary, description, value and the links back to
+// the rule. Without these a notification only says which rule fired.
+func TestParseGrafanaPayloadCarriesAlertContext(t *testing.T) {
+	parsed := parseGrafanaPayload(map[string]interface{}{
+		"orgId": float64(1),
+		"alerts": []interface{}{
+			map[string]interface{}{
+				"status":      "firing",
+				"startsAt":    "2026-12-03T20:12:20Z",
+				"fingerprint": "fp-node",
+				"labels": map[string]interface{}{
+					"alertname":  "Kubernetes Node Not Ready",
+					"severity":   "critical",
+					"instance":   "kube-2",
+					"job":        "kube_node",
+					"domain":     "kubernetes",
+					"component":  "node",
+					"owner":      "platform",
+					"cluster":    "kube_cluster",
+					"actionable": "true",
+				},
+				"annotations": map[string]interface{}{
+					"summary":     "Nodes Not Ready in kube_cluster: 1",
+					"description": "There are currently 1 nodes not in the Ready state.",
+					"value":       "1 nodes",
+				},
+				"generatorURL": "https://grafana.example/alerting/grafana/node_not_ready/view?orgId=1",
+				"silenceURL":   "https://grafana.example/alerting/silence/new?matcher=alertname%3Dnode",
+			},
+		},
+	})
+	req := parsed.ToWebhookRequest()
+
+	if req.Summary != "Nodes Not Ready in kube_cluster: 1" {
+		t.Errorf("summary = %q", req.Summary)
+	}
+	if req.Description != "There are currently 1 nodes not in the Ready state." {
+		t.Errorf("description = %q", req.Description)
+	}
+	if req.AlertValue != "1 nodes" {
+		t.Errorf("alert value = %q", req.AlertValue)
+	}
+	if req.SourceURL == "" || req.SilenceURL == "" {
+		t.Errorf("links = source %q silence %q", req.SourceURL, req.SilenceURL)
+	}
+
+	display := models.AlertDisplayLabels(req.Labels)
+	for _, key := range []string{"domain", "component", "owner", "cluster"} {
+		if display[key] == "" {
+			t.Errorf("context label %q missing from %v", key, display)
+		}
+	}
+	// Values already shown as Target/Job and routing flags are not repeated.
+	for _, key := range []string{"actionable", "instance", "job", "alertname", "severity"} {
+		if _, ok := display[key]; ok {
+			t.Errorf("label %q should not be rendered as context: %v", key, display)
+		}
+	}
+}
+
+// TestParseGrafanaPayloadFallsBackToCommonAnnotations covers grouped
+// notifications, where the per-alert annotations may be absent but the group
+// carries the same summary and description.
+func TestParseGrafanaPayloadFallsBackToCommonAnnotations(t *testing.T) {
+	parsed := parseGrafanaPayload(map[string]interface{}{
+		"alerts": []interface{}{
+			map[string]interface{}{
+				"fingerprint": "fp-1",
+				"labels":      map[string]interface{}{"alertname": "Ceph OSD High Latency"},
+			},
+		},
+		"commonAnnotations": map[string]interface{}{
+			"summary":     "Ceph OSD High Latency: osd.0",
+			"description": "OSD osd.0 has high apply latency: 144.39ms.",
+			"value":       "144.39ms",
+		},
+	})
+	req := parsed.ToWebhookRequest()
+	if req.Summary != "Ceph OSD High Latency: osd.0" {
+		t.Errorf("summary = %q", req.Summary)
+	}
+	if req.AlertValue != "144.39ms" {
+		t.Errorf("alert value = %q", req.AlertValue)
+	}
+}

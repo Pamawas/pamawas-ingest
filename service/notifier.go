@@ -66,7 +66,16 @@ type AlertPayload struct {
 	Target    string `json:"target,omitempty"`
 	Job       string `json:"job,omitempty"`
 	StartedAt string `json:"started_at,omitempty"`
-	DedupKey  string `json:"dedup_key"`
+	// Summary, Description and AlertValue are the source alert's annotations:
+	// what the rule observed, in its author's words. SourceURL points back at
+	// the rule. Labels carry the workload/domain context around the alert.
+	Summary     string            `json:"summary,omitempty"`
+	Description string            `json:"description,omitempty"`
+	AlertValue  string            `json:"alert_value,omitempty"`
+	SourceURL   string            `json:"source_url,omitempty"`
+	SilenceURL  string            `json:"silence_url,omitempty"`
+	Labels      map[string]string `json:"labels,omitempty"`
+	DedupKey    string            `json:"dedup_key"`
 }
 
 // AlertResponse mirrors the reporter's alert response.

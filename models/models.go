@@ -9,18 +9,27 @@ import (
 
 // CommonEvent represents the normalized event schema.
 type CommonEvent struct {
-	ID            string              `json:"id"`
-	Source        string              `json:"source"`
-	SourceEventID string              `json:"source_event_id,omitempty"`
-	Fingerprint   string              `json:"fingerprint,omitempty"`
-	Type          string              `json:"type"`
-	Timestamp     string              `json:"timestamp"` // ISO8601 string
-	OccurredAt    time.Time           `json:"-"`
-	Service       string              `json:"service,omitempty"`
-	Environment   string              `json:"environment,omitempty"`
-	Severity      string              `json:"severity,omitempty"`
-	Title         string              `json:"title,omitempty"`
-	Status        string              `json:"status,omitempty"`
+	ID            string    `json:"id"`
+	Source        string    `json:"source"`
+	SourceEventID string    `json:"source_event_id,omitempty"`
+	Fingerprint   string    `json:"fingerprint,omitempty"`
+	Type          string    `json:"type"`
+	Timestamp     string    `json:"timestamp"` // ISO8601 string
+	OccurredAt    time.Time `json:"-"`
+	Service       string    `json:"service,omitempty"`
+	Environment   string    `json:"environment,omitempty"`
+	Severity      string    `json:"severity,omitempty"`
+	Title         string    `json:"title,omitempty"`
+	Status        string    `json:"status,omitempty"`
+	// Summary, Description and AlertValue are the source alert's own
+	// annotations: what the rule says is wrong, in the rule author's words.
+	// They are separate from Title (the alert name) because Grafana's
+	// alertname identifies the condition while its annotations explain it.
+	Summary       string              `json:"summary,omitempty"`
+	Description   string              `json:"description,omitempty"`
+	AlertValue    string              `json:"alert_value,omitempty"`
+	SourceURL     string              `json:"source_url,omitempty"`
+	SilenceURL    string              `json:"silence_url,omitempty"`
 	Labels        map[string]string   `json:"labels,omitempty"`
 	RawPayload    interface{}         `json:"raw_payload,omitempty"`
 	ConditionRef  *ConditionReference `json:"condition_ref,omitempty"`
@@ -41,10 +50,18 @@ type WebhookRequest struct {
 	// The scrape job that produced the alert (Grafana: the `job` label).
 	Job string `json:"job,omitempty"`
 
-	Environment string                 `json:"environment"`
-	Severity    string                 `json:"severity,omitempty"`
-	Title       string                 `json:"title,omitempty"`
-	Status      string                 `json:"status,omitempty"`
+	Environment string `json:"environment"`
+	Severity    string `json:"severity,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Status      string `json:"status,omitempty"`
+	// Summary, Description and AlertValue carry the source alert's
+	// annotations. Grafana's alertname is only the rule's identity; the
+	// summary and description are what tell a reader what actually happened.
+	Summary     string                 `json:"summary,omitempty"`
+	Description string                 `json:"description,omitempty"`
+	AlertValue  string                 `json:"alert_value,omitempty"`
+	SourceURL   string                 `json:"source_url,omitempty"`
+	SilenceURL  string                 `json:"silence_url,omitempty"`
 	Labels      map[string]string      `json:"labels,omitempty"`
 	RawPayload  map[string]interface{} `json:"raw_payload,omitempty"`
 	// ConditionRef is populated only by a trusted source normalizer. Generic
@@ -222,6 +239,24 @@ func ValidateWebhookRequest(req *WebhookRequest) []ErrorDetail {
 		details = append(details, ErrorDetail{Field: "status", Reason: "must be one of: firing, resolved, informational"})
 	}
 
+	// Annotation text is rendered verbatim in notifications and reports, so it
+	// is bounded here rather than trusted from the source payload.
+	if len(req.Summary) > 1024 {
+		details = append(details, ErrorDetail{Field: "summary", Reason: "at most 1024 characters"})
+	}
+	if len(req.Description) > 4096 {
+		details = append(details, ErrorDetail{Field: "description", Reason: "at most 4096 characters"})
+	}
+	if len(req.AlertValue) > 512 {
+		details = append(details, ErrorDetail{Field: "alert_value", Reason: "at most 512 characters"})
+	}
+	if len(req.SourceURL) > 2048 {
+		details = append(details, ErrorDetail{Field: "source_url", Reason: "at most 2048 characters"})
+	}
+	if len(req.SilenceURL) > 4096 {
+		details = append(details, ErrorDetail{Field: "silence_url", Reason: "at most 4096 characters"})
+	}
+
 	// Handle nil Labels map
 	labels := req.Labels
 	if labels == nil {
@@ -270,6 +305,11 @@ func (r *WebhookRequest) ToCommonEvent(source string, eventID string, fingerprin
 		Severity:      r.Severity,
 		Title:         r.Title,
 		Status:        status,
+		Summary:       r.Summary,
+		Description:   r.Description,
+		AlertValue:    r.AlertValue,
+		SourceURL:     r.SourceURL,
+		SilenceURL:    r.SilenceURL,
 		Labels:        r.Labels,
 		RawPayload:    r.RawPayload,
 		ConditionRef:  r.ConditionRef,
@@ -285,6 +325,9 @@ type GrafanaWebhookRequest struct {
 	Fingerprint  string                 `json:"fingerprint,omitempty"`
 	EvalMatches  []EvalMatch            `json:"evalMatches,omitempty"`
 	Tags         map[string]string      `json:"tags,omitempty"`
+	Annotations  map[string]string      `json:"annotations,omitempty"`
+	SourceURL    string                 `json:"sourceURL,omitempty"`
+	SilenceURL   string                 `json:"silenceURL,omitempty"`
 	ConditionRef *ConditionReference    `json:"-"`
 	RawPayload   map[string]interface{} `json:"-"`
 }
@@ -393,6 +436,51 @@ func describeLabels(tags map[string]string) string {
 	return strings.Join(parts, ",")
 }
 
+// displayLabelExclusions are labels the alert card already renders as Target,
+// Job or Service, or that only identify the source rule. Repeating them in the
+// label list adds width without adding information.
+var displayLabelExclusions = map[string]struct{}{
+	"service":                {},
+	"service_name":           {},
+	"app":                    {},
+	"app_kubernetes_io_name": {},
+	"application":            {},
+	"instance":               {},
+	"job":                    {},
+	"target":                 {},
+	"__alert_rule_uid__":     {},
+	// Routing/processing flags say how the notification was handled, not what
+	// is broken.
+	"actionable":                   {},
+	"__alert_rule_namespace_uid__": {},
+}
+
+// AlertDisplayLabels returns the source labels worth showing a human in an
+// alert or incident card: the workload and domain context (component, cluster,
+// owner, namespace, pod, node, ...), minus the alert's own plumbing and the
+// values already rendered as Target/Job/Service.
+func AlertDisplayLabels(labels map[string]string) map[string]string {
+	if len(labels) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(labels))
+	for k, v := range labels {
+		if _, meta := metaLabels[k]; meta {
+			continue
+		}
+		if _, duplicate := displayLabelExclusions[k]; duplicate {
+			continue
+		}
+		if value := strings.TrimSpace(v); value != "" {
+			out[k] = value
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // ToWebhookRequest converts a Grafana webhook to a normalized WebhookRequest
 func (g *GrafanaWebhookRequest) ToWebhookRequest() *WebhookRequest {
 	var occurredAt string
@@ -487,6 +575,11 @@ func (g *GrafanaWebhookRequest) ToWebhookRequest() *WebhookRequest {
 		Severity:      severity,
 		Title:         g.RuleName,
 		Status:        status,
+		Summary:       strings.TrimSpace(g.Annotations["summary"]),
+		Description:   strings.TrimSpace(g.Annotations["description"]),
+		AlertValue:    strings.TrimSpace(g.Annotations["value"]),
+		SourceURL:     strings.TrimSpace(g.SourceURL),
+		SilenceURL:    strings.TrimSpace(g.SilenceURL),
 		Labels:        labels,
 		RawPayload:    g.RawPayload,
 		ConditionRef:  g.ConditionRef,

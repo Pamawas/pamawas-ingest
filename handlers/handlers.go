@@ -153,6 +153,11 @@ func parseGrafanaPayload(payload map[string]interface{}) *models.GrafanaWebhookR
 	// Default payload fallback: extract from alerts array
 	extractFromAlerts(payload, grafanaReq)
 
+	// Annotations and links are read even when the identity fields are already
+	// complete: summary/description are what the card shows to a human, and
+	// they never live in the alert name.
+	extractAlertContext(payload, grafanaReq)
+
 	// Capture only the source-owned condition identity. This runs after the
 	// normalizer has selected the alert instance represented by this event, so
 	// grouped notifications are matched by that exact fingerprint rather than
@@ -319,6 +324,51 @@ func extractFromAlerts(payload map[string]interface{}, req *models.GrafanaWebhoo
 
 func hasCompleteGrafanaFields(req *models.GrafanaWebhookRequest) bool {
 	return req.Timestamp != "" && req.RuleName != "" && req.Tags != nil && req.Status != "" && req.Fingerprint != ""
+}
+
+// extractAlertContext pulls the alert's human-facing annotation text and its
+// link to the source rule.
+//
+// Grafana separates the rule's identity (`alertname`, which pamawas already
+// stores as Title) from what the rule observed (`annotations.summary`,
+// `annotations.description`, `annotations.value`). The latter is the part a
+// reader can act on, and it exists on every real payload — in `alerts[].annotations`
+// for the standard webhook and in `commonAnnotations` when a notification
+// groups several alert instances.
+func extractAlertContext(payload map[string]interface{}, req *models.GrafanaWebhookRequest) {
+	alert := grafanaConditionAlert(payload, req.Fingerprint)
+	if alert == nil {
+		return
+	}
+
+	if req.Annotations == nil {
+		if annotations, ok := alert["annotations"].(map[string]interface{}); ok {
+			req.Annotations = parseTags(annotations)
+		}
+	}
+	if len(req.Annotations) == 0 {
+		if common, ok := payload["commonAnnotations"].(map[string]interface{}); ok {
+			req.Annotations = parseTags(common)
+		}
+	}
+	if len(req.Annotations) == 0 {
+		if annotations, ok := payload["annotations"].(map[string]interface{}); ok {
+			req.Annotations = parseTags(annotations)
+		}
+	}
+
+	if req.SourceURL == "" {
+		req.SourceURL = strings.TrimSpace(stringValue(alert["generatorURL"]))
+	}
+	if req.SourceURL == "" {
+		req.SourceURL = strings.TrimSpace(stringValue(payload["generatorURL"]))
+	}
+	if req.SilenceURL == "" {
+		req.SilenceURL = strings.TrimSpace(stringValue(alert["silenceURL"]))
+	}
+	if req.SilenceURL == "" {
+		req.SilenceURL = strings.TrimSpace(stringValue(payload["silenceURL"]))
+	}
 }
 
 func firstGrafanaAlert(payload map[string]interface{}) map[string]interface{} {
@@ -577,10 +627,12 @@ func (h *Handler) processEvent(ctx context.Context, requestID, source string, re
 	}
 
 	_, err = h.db.ExecContext(ctx,
-		`INSERT INTO events (id, source, source_event_id, fingerprint, type, occurred_at, service, environment, severity, title, status, labels, raw_payload, condition_ref, schema_version)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+		`INSERT INTO events (id, source, source_event_id, fingerprint, type, occurred_at, service, environment, severity, title, status, alert_summary, alert_description, alert_value, alert_source_url, alert_silence_url, labels, raw_payload, condition_ref, schema_version)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
 		event.ID, event.Source, sourceEventID, fingerprintVal, event.Type, event.OccurredAt,
-		event.Service, event.Environment, event.Severity, event.Title, event.Status, labelsJSON, rawPayloadJSON, conditionRefJSON, event.SchemaVersion,
+		event.Service, event.Environment, event.Severity, event.Title, event.Status,
+		event.Summary, event.Description, event.AlertValue, event.SourceURL, event.SilenceURL,
+		labelsJSON, rawPayloadJSON, conditionRefJSON, event.SchemaVersion,
 	)
 	h.metrics.DBWriteDuration.Observe(time.Since(dbStart).Seconds())
 
@@ -864,6 +916,12 @@ func (h *Handler) ForwardEventToReporter(eventID string, webhookReq *models.Webh
 		Target:          webhookReq.Target,
 		Job:             webhookReq.Job,
 		StartedAt:       webhookReq.OccurredAt,
+		Summary:         webhookReq.Summary,
+		Description:     webhookReq.Description,
+		AlertValue:      webhookReq.AlertValue,
+		SourceURL:       webhookReq.SourceURL,
+		SilenceURL:      webhookReq.SilenceURL,
+		Labels:          models.AlertDisplayLabels(webhookReq.Labels),
 		DedupKey:        alertDedupKey(webhookReq),
 	}
 	if payload.RequestID == "" {
