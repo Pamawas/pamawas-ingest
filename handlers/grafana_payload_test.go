@@ -292,16 +292,11 @@ func TestParseGrafanaPayloadCarriesAlertContext(t *testing.T) {
 		t.Errorf("links = source %q silence %q", req.SourceURL, req.SilenceURL)
 	}
 
-	display := models.AlertDisplayLabels(req.Labels)
-	for _, key := range []string{"domain", "component", "owner", "cluster"} {
-		if display[key] == "" {
-			t.Errorf("context label %q missing from %v", key, display)
-		}
-	}
-	// Values already shown as Target/Job and routing flags are not repeated.
-	for _, key := range []string{"actionable", "instance", "job", "alertname", "severity"} {
-		if _, ok := display[key]; ok {
-			t.Errorf("label %q should not be rendered as context: %v", key, display)
+	// Ingest forwards the source labels intact; display filtering is the
+	// renderer's job, so every alert shape is classified by one rule.
+	for _, key := range []string{"domain", "component", "owner", "cluster", "instance", "job"} {
+		if req.Labels[key] == "" {
+			t.Errorf("source label %q missing from %v", key, req.Labels)
 		}
 	}
 }

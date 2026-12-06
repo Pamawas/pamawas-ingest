@@ -921,7 +921,7 @@ func (h *Handler) ForwardEventToReporter(eventID string, webhookReq *models.Webh
 		AlertValue:      webhookReq.AlertValue,
 		SourceURL:       webhookReq.SourceURL,
 		SilenceURL:      webhookReq.SilenceURL,
-		Labels:          models.AlertDisplayLabels(webhookReq.Labels),
+		Labels:          webhookReq.Labels,
 		DedupKey:        alertDedupKey(webhookReq),
 	}
 	if payload.RequestID == "" {

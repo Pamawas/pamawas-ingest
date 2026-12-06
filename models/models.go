@@ -436,51 +436,6 @@ func describeLabels(tags map[string]string) string {
 	return strings.Join(parts, ",")
 }
 
-// displayLabelExclusions are labels the alert card already renders as Target,
-// Job or Service, or that only identify the source rule. Repeating them in the
-// label list adds width without adding information.
-var displayLabelExclusions = map[string]struct{}{
-	"service":                {},
-	"service_name":           {},
-	"app":                    {},
-	"app_kubernetes_io_name": {},
-	"application":            {},
-	"instance":               {},
-	"job":                    {},
-	"target":                 {},
-	"__alert_rule_uid__":     {},
-	// Routing/processing flags say how the notification was handled, not what
-	// is broken.
-	"actionable":                   {},
-	"__alert_rule_namespace_uid__": {},
-}
-
-// AlertDisplayLabels returns the source labels worth showing a human in an
-// alert or incident card: the workload and domain context (component, cluster,
-// owner, namespace, pod, node, ...), minus the alert's own plumbing and the
-// values already rendered as Target/Job/Service.
-func AlertDisplayLabels(labels map[string]string) map[string]string {
-	if len(labels) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(labels))
-	for k, v := range labels {
-		if _, meta := metaLabels[k]; meta {
-			continue
-		}
-		if _, duplicate := displayLabelExclusions[k]; duplicate {
-			continue
-		}
-		if value := strings.TrimSpace(v); value != "" {
-			out[k] = value
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
 // ToWebhookRequest converts a Grafana webhook to a normalized WebhookRequest
 func (g *GrafanaWebhookRequest) ToWebhookRequest() *WebhookRequest {
 	var occurredAt string
